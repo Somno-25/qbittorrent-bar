@@ -18,6 +18,14 @@ metrixbar://install/qbittorrent?registry_url=https%3A%2F%2Fawesome.metrix.bar%2F
 Or open the detail page at [awesome.metrix.bar](https://awesome.metrix.bar/dashboards/qbittorrent)
 and choose **Install**.
 
+## Preview
+
+The panel in light and dark themes (sample data):
+
+| Light | Dark |
+| --- | --- |
+| ![Panel in light theme](previews/preview-1.png) | ![Panel in dark theme](previews/preview-2.png) |
+
 ## Features
 
 **Menu bar**

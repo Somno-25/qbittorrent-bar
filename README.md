@@ -14,6 +14,14 @@ metrixbar://install/qbittorrent?registry_url=https%3A%2F%2Fawesome.metrix.bar%2F
 
 也可以在 [awesome.metrix.bar](https://awesome.metrix.bar/dashboards/qbittorrent) 的详情页点「安装」。
 
+## 预览
+
+浅色与深色主题下的面板（图中为示例数据）：
+
+| 浅色 | 深色 |
+| --- | --- |
+| ![浅色主题面板](previews/preview-1.png) | ![深色主题面板](previews/preview-2.png) |
+
 ## 特性
 
 **菜单栏**
