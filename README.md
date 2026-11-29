@@ -1,53 +1,126 @@
 # qBittorrent for Metrix.Bar
 
-A native [Metrix.Bar](https://metrix.bar) dashboard for qBittorrent: watch transfer speeds
-in the menu bar, manage the queue from a popover panel, and add `.torrent` files by dropping
-them on the icon.
+简体中文 | [English](README.en.md)
 
-Everything runs locally. The dashboard talks directly to your qBittorrent WebUI; no data goes
-through any third-party service, and credentials live in the macOS/Windows keychain.
+一个为 [Metrix.Bar](https://metrix.bar) 做的 qBittorrent 原生看板：菜单栏实时显示传输速率，点开面板管理任务队列，把 `.torrent` 文件拖到菜单栏图标上就能添加下载。
 
-## Install
+全程本地运行。看板直接与你的 qBittorrent WebUI 通信，数据不经过任何第三方服务，账号密码与 API Key 保存在系统钥匙串里。
 
-Once listed, install from the registry:
+已在注册表上架，可以直接安装：
 
 ```text
 metrixbar://install/qbittorrent?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fdashboards%2Findex.json
 ```
 
-Until then, download `qbittorrent.bar` from this repository and open it with Metrix.Bar.
+也可以在 [awesome.metrix.bar](https://awesome.metrix.bar/dashboards/qbittorrent) 的详情页点「安装」。
 
-## Features
+## 特性
 
-- **Menu bar** — shows `↓x/s` while downloading, `↑x/s` while only seeding, and `空闲` when idle
-  (configurable: download / upload / active count).
-- **Speed overview** — live download and upload rate plus connection status.
-- **Torrent list** — progress bar, state badge and a per-torrent pause/resume button. The number
-  of rows is configurable and the panel height follows it.
-- **Traffic and disk** — today's and all-time up/down totals, plus free disk space.
-- **Drag and drop** — drop `.torrent` files onto the menu bar icon to add them, optionally to a
-  configured save path.
-- **Context menu** — refresh, pause/resume all, toggle alternative speed limits, open the WebUI.
+**菜单栏**
 
-## Configuration
+- 默认「自动」模式：有下载任务时显示 `↓ 12.3 MB/s`，只在做种时显示 `↑ 480 KB/s`，完全空闲时显示「空闲」
+- 可切换为固定显示下载速度、上传速度或活动任务数
+- 断网或连接失败时保留上一次的数值，并在图标上标记错误状态，不会变成空白
 
-1. In qBittorrent, enable the Web UI (Settings → Web UI).
-2. Preferred: create an API key in Settings → Web API (starts with `qbt_`) and paste it into the
-   dashboard's **API Key** field. Otherwise use the WebUI username and password.
-3. Set the WebUI address, e.g. `http://127.0.0.1:8080` or `https://qb.example.com:8443`.
-4. **Save path for drops** must be an absolute path *on the machine running qBittorrent*.
-   Leave it empty to use qBittorrent's default directory.
+**面板**
 
-Notes:
+- 速度概览：实时下载/上传速率，以及连接状态（已连接 / 防火墙受限 / 未连接）
+- 任务列表：文件名、状态标签（下载中、做种中、空闲做种、等待中、校验中、排队中、已暂停、错误）、进度条与百分比、实时↓↑速率与剩余时间
+- 每行右侧一个按钮，可直接暂停或继续该任务，不用打开 WebUI
+- 进度条**完成后转为绿色**，未完成时用强调色，扫一眼就知道哪些还在下
+- 列表条数可配（1–40），**面板高度会跟着条数自动伸缩**；超出条数的部分提示「另有 N 个任务未显示」，标题栏同时显示总任务数与「N 个传输中」
+- 页脚：今日上传/下载、累计上传/下载、剩余磁盘空间，以及一个「备用限速」开关
+- 首次加载显示「正在连接…」，连接失败时显示具体原因和「重试」按钮，不会只留一片空白
 
-- The **today** figures are derived from the all-time counters at the first sample of the day; if
-  the dashboard did not run that day, counting starts from the first run.
-- Polling adapts to activity: 3 s while downloading, 10 s while uploading, 20 s when idle, using
-  incremental `sync/maindata` updates so a large torrent library stays cheap.
-- Requires qBittorrent 4.x or newer; 5.x is recommended (API key support).
+**交互**
 
-## License
+- 拖拽：把 `.torrent` 文件拖到菜单栏图标即可添加，可指定保存目录；一次最多 20 个，逐个校验并汇总结果（「已添加 3 个种子，1 个失败」），失败会给出原因
+- 右键菜单：立即刷新、全部暂停 / 全部继续、备用限速、打开 WebUI
+- 鼠标悬停在图标上可看到完整摘要（↓/↑ 速率、任务总数、剩余磁盘）
 
-MIT — see [LICENSE](LICENSE). © 2026 Somno.
+## 安装
 
-Not affiliated with the qBittorrent project.
+**方式一：注册表（推荐）**
+
+上面的深链直接安装；或在 Metrix.Bar 的 **设置 → 注册表** 中添加：
+
+```text
+https://awesome.metrix.bar/dashboards/index.json
+```
+
+之后在列表里找到 qBittorrent 安装即可。通过注册表安装能收到后续版本更新提示。
+
+**方式二：手动**
+
+下载本仓库的 [`qbittorrent.bar`](qbittorrent.bar)，用 Metrix.Bar 打开。手动安装的副本不会自动检查更新，升级时重新下载覆盖。
+
+## 配置
+
+安装后需要填几项，所有项都能在实例设置里随时修改：
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| WebUI 地址 | 文本 | `http://127.0.0.1:8080` | qBittorrent WebUI 地址，例如 `https://qb.example.com:8443`。需先在 qBittorrent 里启用 Web 用户界面 |
+| API Key | 密钥 | 空 | qBittorrent 5.x 的 API Key（`qbt_` 开头），填写后优先使用，不需要用户名密码 |
+| 用户名 | 文本 | `admin` | 未使用 API Key 时的 WebUI 登录用户名 |
+| 密码 | 密钥 | 空 | 未使用 API Key 时的 WebUI 登录密码 |
+| 拖拽保存目录 | 文本 | 空 | 拖拽添加种子时的保存路径，如 `/Volumes/Media/Downloads`。留空则用 qBittorrent 的默认目录 |
+| 菜单栏显示 | 选项 | 自动 | 自动 / 下载速度 / 上传速度 / 活动任务数 |
+| 列表显示条数 | 整数 | 8 | 面板中最多列出多少个任务（1–40） |
+
+配置步骤：
+
+1. 在 qBittorrent 中打开 **设置 → Web UI**，勾选「Web 用户界面」，记下端口
+2. **推荐**：在 **设置 → Web API** 中生成 API Key（`qbt_` 开头），填到「API Key」
+3. 如果不生成 API Key，就填 WebUI 的用户名和密码，走传统的登录流程
+4. 「拖拽保存目录」必须是 **qBittorrent 所在那台机器上的绝对路径**，不是你当前这台 Mac 的路径
+
+> 如果 qBittorrent 跑在另一台机器或 NAS 上，「WebUI 地址」要填那台机器可访问的地址，不能填 `127.0.0.1`。
+
+## 工作原理
+
+**增量同步，不吃带宽。** 看板用 `/api/v2/sync/maindata?rid=N` 而不是每次拉全量任务列表。首次获取完整快照，之后只拿增量补丁（含 `torrents_removed` 和 `server_state` 的部分字段），合并进本地状态。500+ 任务的库，单次轮询从约 1.2 MB 降到约 2 KB。每 5 分钟会自动做一次全量重建，防止状态漂移。
+
+**轮询频率自适应。** 有下载任务时 3 秒一次，只在做种时 10 秒一次，空闲时 20 秒一次。后台不空转，也不影响你盯进度。
+
+**鉴权双路。** 填了 API Key 就用 `Authorization: Bearer qbt_...`（qBittorrent 5.x）；没填就走 `/api/v2/auth/login` 拿 SID Cookie。Cookie 失效（接口返回 403）时会自动重新登录并重试一次，不会让你手动去点刷新。
+
+**暂停/继续兼容两代 API。** 5.x 用 `torrents/stop` / `torrents/start`，4.x 用 `pause` / `resume`；看板先试新接口，404 时自动回落到旧接口。
+
+## 常见问题
+
+**菜单栏一直显示「空闲」，但确实在下载？**
+
+检查 WebUI 地址是否可达。面板会显示错误原因；如果提示证书问题，说明你用的是自签名 HTTPS，需要给 qBittorrent 配一个受信任的证书，或在局域网内改用 `http://`。
+
+**「今日」流量怎么算的？**
+
+当日第一次采样时记下累计流量的基线，之后用差值计算。所以如果某天看板一整天没运行，那天的数据会从下一次启动才开始计，不会凭空补出全天数值。
+
+**拖拽没反应？**
+
+菜单栏图标接收文件拖放在 macOS 上支持最好。如果拖上去没反应，先确认拖的是 `.torrent` 文件而不是磁力链接；再看「拖拽保存目录」是否指向 qBittorrent 主机上真实存在的可写目录。
+
+**提示 403 或「未授权」？**
+
+API Key 过期或被重置了，重新在 **设置 → Web API** 生成一个。如果是用密码登录，确认用户名密码没改，以及 qBittorrent 的「对本地主机跳过身份验证」没有把你从白名单里排除掉。
+
+**支持哪个版本的 qBittorrent？**
+
+4.x 及以上。5.x 体验更好，因为有 API Key，不必把密码交给看板。
+
+**任务很多会不会卡？**
+
+不会。列表只渲染你设置的条数（最多 40 条），数据侧靠增量同步，522 个任务实测轮询开销可以忽略。
+
+## 隐私与安全
+
+- 看板只与你在「WebUI 地址」中填写的那个 origin 通信，网络权限在 `.bar` 里显式声明，安装和更新时你会看到权限摘要并逐一确认
+- API Key 与密码声明为 `secret` 类型，由 Metrix.Bar 存入系统钥匙串，不写入 `.bar` 源码、不写日志
+- 没有任何遥测、统计或远程上报
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。© 2026 Somno
+
+本项目与 qBittorrent 官方无关，未获其背书。
