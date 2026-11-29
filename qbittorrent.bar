@@ -1,0 +1,631 @@
+<bar protocol-version="0" min-app-version="0.2.0"
+     category="utilities"
+     version="0.3.0"
+     icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22currentColor%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203v12%22%2F%3E%3Cpath%20d%3D%22m7%2011%205%205%205-5%22%2F%3E%3Cpath%20d%3D%22M5%2021h14%22%2F%3E%3C%2Fsvg%3E"
+     description="监控 qBittorrent 的下载与上传，管理任务队列，拖拽种子即可添加。"
+     license="MIT"
+     id="qbittorrent"
+     title="qBittorrent"
+     refresh="20s"
+     material="solid">
+
+  <permissions>
+    <network origin="{{ inputs.webui }}" from-url="true" allow-http="true" />
+  </permissions>
+
+  <inputs>
+    <input name="webui" type="string" label="WebUI 地址" required="true"
+           default="http://127.0.0.1:8080"
+           help="qBittorrent WebUI 地址，例如 `http://127.0.0.1:8080` 或 `https://qb.example.com:8443`。需在 qBittorrent 中启用 Web 用户界面。" />
+    <input name="apiKey" type="secret" label="API Key"
+           help="qBittorrent 5.x 的 API Key（`qbt_` 开头），在 WebUI 设置 → Web API 中生成。填写后优先使用，无需用户名密码。" />
+    <input name="username" type="string" label="用户名" default="admin"
+           help="WebUI 登录用户名（未使用 API Key 时）。" />
+    <input name="password" type="secret" label="密码"
+           help="WebUI 登录密码，保存在系统钥匙串中（未使用 API Key 时）。" />
+    <input name="savePath" type="string" label="拖拽保存目录"
+           help="拖拽种子到菜单栏图标时使用的保存路径，例如 `/Volumes/Media/Downloads`。留空则由 qBittorrent 使用默认目录。该路径需为 qBittorrent 所在主机上的绝对路径。" />
+    <input name="tray" type="select" label="菜单栏显示" default="auto"
+           help="菜单栏上显示哪一个指标。自动 = 有下载显示下载，否则显示上传。">
+      <option value="auto" label="自动" />
+      <option value="dl" label="下载速度" />
+      <option value="up" label="上传速度" />
+      <option value="count" label="活动任务数" />
+    </input>
+    <input name="rows" type="integer" label="列表显示条数" default="8"
+           help="面板中最多列出多少个任务（1–40），面板高度会随条数自动调整。" />
+  </inputs>
+
+  <docs><![CDATA[1. 在 qBittorrent 中打开 设置 → Web UI，启用「Web 用户界面」。
+2. 推荐：在 设置 → Web API 中生成 API Key（qbt_ 开头），填到本看板的「API Key」，无需用户名密码。
+   也可以不填 API Key，改用 WebUI 用户名 + 密码登录。
+3. 填写 WebUI 地址，例如 https://qb.example.com:8443 或 http://127.0.0.1:8080。
+4. 拖拽 .torrent 文件到菜单栏图标即可添加任务；在「拖拽保存目录」里填写路径可指定保存位置（留空用默认目录）。
+5. 面板中点击行尾按钮可暂停/继续单个任务；右键菜单可全部暂停/继续、切换备用限速、打开 WebUI。
+6. 「今日」流量按本机首次观察到的累计值计算，若当天看板未运行过，会从首次运行时开始计。]]></docs>
+
+  <script apis="shell localStorage"><![CDATA[
+// qBittorrent dashboard — plain tree builder + WebUI API v2 with incremental sync.
+
+const h = (type, props, ...children) =>
+  ({ type, props: props || {}, children: children.flat().filter(c => c !== null && c !== undefined && c !== false) });
+const TX = (text, props) => h("Text", props, String(text));
+
+const W = 380;
+const ROW_H = 55;
+
+const svg = p => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const ICON = {
+  down: svg('<path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/>'),
+  up: svg('<path d="M12 21V9"/><path d="m7 13 5-5 5 5"/><path d="M5 3h14"/>'),
+  pause: svg('<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>'),
+  play: svg('<path d="M8 5v14l11-7z"/>'),
+  refresh: svg('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
+  external: svg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>'),
+  alert: svg('<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>'),
+  plug: svg('<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/>'),
+  disk: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10"/><path d="M7 12h10"/>'),
+  check: svg('<path d="M20 6 9 17l-5-5"/>'),
+};
+const TRAY_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M11 3h2v8h3.5L12 17.5 7.5 11H11z"/><path d="M4 19h16v2H4z"/></svg>';
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+function bytes(v) {
+  let n = Number(v);
+  if (!isFinite(n) || n < 0) n = 0;
+  let i = 0;
+  while (n >= 1024 && i < UNITS.length - 1) { n /= 1024; i += 1; }
+  const dp = i === 0 ? 0 : n >= 100 ? 0 : n >= 10 ? 1 : 2;
+  return n.toFixed(dp) + " " + UNITS[i];
+}
+const speed = v => bytes(v) + "/s";
+
+function short(v) {
+  let n = Number(v);
+  if (!isFinite(n) || n <= 0) return null;
+  const u = ["B", "K", "M", "G", "T"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i += 1; }
+  const s = n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+  return s.replace(/\.0+$/, "").replace(/(\.\d)0$/, "$1") + u[i];
+}
+
+function eta(seconds) {
+  const s = Number(seconds);
+  if (!isFinite(s) || s <= 0 || s >= 8640000) return "";
+  const d = Math.floor(s / 86400);
+  const hr = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return d + " 天 " + hr + " 小时";
+  if (hr > 0) return hr + " 小时 " + m + " 分";
+  if (m > 0) return m + " 分";
+  return Math.max(1, Math.floor(s)) + " 秒";
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+const PAUSED = /^(paused|stopped)/;
+
+function stateOf(s) {
+  const v = String(s || "");
+  if (/^(error|missingFiles)/.test(v)) return { label: "错误", tone: "danger" };
+  if (PAUSED.test(v)) return { label: "已暂停", tone: "muted" };
+  if (/checking/i.test(v)) return { label: "校验中", tone: "warning" };
+  if (/^(queued|allocating|moving)/i.test(v)) return { label: "排队中", tone: "muted" };
+  if (/^(uploading|stalledUP|forcedUP)/.test(v)) return { label: v === "stalledUP" ? "空闲做种" : "做种中", tone: "success" };
+  if (/^(downloading|forcedDL|metaDL)/.test(v)) return { label: v === "metaDL" ? "获取元数据" : "下载中", tone: "accent" };
+  if (v === "stalledDL") return { label: "等待中", tone: "warning" };
+  return { label: v || "未知", tone: "muted" };
+}
+
+function rankOf(t) {
+  const s = String(t.state || "");
+  if ((Number(t.dlspeed) || 0) > 0) return 0;
+  if (/^(downloading|forcedDL|metaDL|stalledDL|queuedDL)/.test(s)) return 1;
+  if ((Number(t.upspeed) || 0) > 0) return 2;
+  if (/^(uploading|forcedUP|stalledUP|queuedUP)/.test(s)) return 3;
+  if (PAUSED.test(s)) return 5;
+  return 4;
+}
+
+let sid = "";
+let stats = null;            // merged server_state
+const torMap = new Map();    // hash -> merged torrent
+let rid = 0;
+let fullAt = 0;
+let alt = false;
+let err = "";
+let lastAt = 0;
+let busy = false;
+let E = null;
+let dropMsg = "";
+let dropBad = false;
+let dropAt = 0;
+
+function cfgOf(env) {
+  const base = String((env && env.inputs && env.inputs.webui) || "").trim().replace(/\/+$/, "");
+  const user = String((env && env.inputs && env.inputs.username) || "").trim() || "admin";
+  let pass = "";
+  let key = "";
+  try { pass = $metrix.secret("password") || ""; } catch (e) { pass = ""; }
+  try { key = $metrix.secret("apiKey") || ""; } catch (e) { key = ""; }
+  return { base, user, pass, key: key.trim() };
+}
+
+function configError(cfg) {
+  if (!cfg.base) return "请在设置中填写 WebUI 地址";
+  if (!/^https?:\/\/[^/\s]+/i.test(cfg.base)) return "WebUI 地址需以 http:// 或 https:// 开头";
+  if (!cfg.key && !cfg.pass) return "请填写 API Key，或填写 WebUI 密码";
+  return "";
+}
+
+// ---------------------------------------------------------------------------
+// qBittorrent WebUI API
+// ---------------------------------------------------------------------------
+
+async function sendLogin(cfg, withReferer) {
+  const headers = { "Content-Type": "application/x-www-form-urlencoded" };
+  if (withReferer) headers.Referer = cfg.base + "/";
+  const body = "username=" + encodeURIComponent(cfg.user) + "&password=" + encodeURIComponent(cfg.pass);
+  return fetch(cfg.base + "/api/v2/auth/login", { method: "POST", headers, body });
+}
+
+async function login(cfg) {
+  let res;
+  try {
+    res = await sendLogin(cfg, true);
+  } catch (e) {
+    res = await sendLogin(cfg, false);
+  }
+  const text = (await res.text()).trim();
+  if (res.status === 403) throw new Error("登录被拒绝（403）：请在 qBittorrent 中关闭 Host header 校验，或允许本机访问");
+  if (!res.ok) throw new Error("登录失败：HTTP " + res.status);
+  if (text === "Fails." || text === "") throw new Error("用户名或密码不正确");
+  if (/banned/i.test(text)) throw new Error("IP 已被 qBittorrent 封禁");
+  const raw = res.headers.get("set-cookie") || "";
+  const m = /SID=([^;]+)/.exec(raw);
+  if (!m) throw new Error("登录成功但未取到会话 Cookie");
+  sid = m[1];
+}
+
+async function call(env, path, init) {
+  const cfg = cfgOf(env);
+  const opts = init || {};
+  const baseHeaders = Object.assign({}, opts.headers || {});
+  if (cfg.key) {
+    baseHeaders.Authorization = "Bearer " + cfg.key;
+    return fetch(cfg.base + path, Object.assign({}, opts, { headers: baseHeaders }));
+  }
+  if (!sid) await login(cfg);
+  let res = await fetch(cfg.base + path, Object.assign({}, opts, { headers: Object.assign({}, baseHeaders, { Cookie: "SID=" + sid }) }));
+  if (res.status === 403) {
+    sid = "";
+    await login(cfg);
+    res = await fetch(cfg.base + path, Object.assign({}, opts, { headers: Object.assign({}, baseHeaders, { Cookie: "SID=" + sid }) }));
+  }
+  return res;
+}
+
+async function torrentAction(env, mode, hashes) {
+  const first = mode === "pause" ? "stop" : "start";
+  const second = mode === "pause" ? "pause" : "resume";
+  let res = await call(env, "/api/v2/torrents/" + first + "?hashes=" + encodeURIComponent(hashes), { method: "POST" });
+  if (res.status === 404) {
+    res = await call(env, "/api/v2/torrents/" + second + "?hashes=" + encodeURIComponent(hashes), { method: "POST" });
+  }
+  await res.text();
+  if (!res.ok) throw new Error("操作失败：HTTP " + res.status);
+}
+
+async function toggleAlt(env) {
+  const res = await call(env, "/api/v2/transfer/toggleSpeedLimitsMode", { method: "POST" });
+  await res.text();
+  if (!res.ok) throw new Error("切换限速模式失败：HTTP " + res.status);
+}
+
+async function readAll(path) {
+  let size = 0;
+  try {
+    const st = await $metrix.files.stat(path);
+    size = Math.min(Number(st.size) || 0, 8 * 1024 * 1024);
+  } catch (e) {
+    size = 1024 * 1024;
+  }
+  if (size <= 0) size = 1024 * 1024;
+  const parts = [];
+  let off = 0;
+  while (off < size) {
+    const chunk = await $metrix.files.read(path, { offset: off, length: Math.min(1024 * 1024, size - off) });
+    if (!chunk || !chunk.length) break;
+    parts.push(chunk);
+    off += chunk.length;
+  }
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+
+async function addTorrents(env, paths) {
+  const save = String((env.inputs && env.inputs.savePath) || "").trim();
+  if (!paths || !paths.length) return;
+  let ok = 0;
+  const failed = [];
+  for (const path of paths.slice(0, 20)) {
+    const name = String(path).split("/").pop() || String(path);
+    try {
+      if (!/\.torrent$/i.test(name)) throw new Error("不是 .torrent 文件");
+      const data = await readAll(path);
+      if (!data.length) throw new Error("文件为空");
+      const fd = new FormData();
+      fd.append("torrents", new Blob([data], { type: "application/x-bittorrent" }), name);
+      if (save) fd.append("savepath", save);
+      const res = await call(env, "/api/v2/torrents/add", { method: "POST", body: fd });
+      const text = (await res.text()).trim();
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (/^Fails/i.test(text)) throw new Error("qBittorrent 拒绝（保存目录不存在或无权限？）");
+      ok += 1;
+    } catch (e) {
+      failed.push(name + "：" + String((e && e.message) || e));
+    }
+  }
+  dropBad = ok === 0;
+  dropMsg = ok > 0
+    ? "已添加 " + ok + " 个种子" + (failed.length ? "，" + failed.length + " 个失败" : "")
+    : "添加失败：" + (failed[0] || "未知错误");
+  dropAt = Date.now();
+  try { $metrix.invalidate(); } catch (e) { /* ignore */ }
+  await refresh(env, true);
+}
+
+function onDrop(env) {
+  return (event) => {
+    if (!event || event.kind !== "files" || !event.paths || !event.paths.length) return;
+    void addTorrents(env, event.paths);
+  };
+}
+
+function dayKey() {
+  const d = new Date();
+  return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
+}
+
+function todayTraffic() {
+  const dl = Number(stats && stats.alltime_dl) || 0;
+  const ul = Number(stats && stats.alltime_ul) || 0;
+  let base = null;
+  try { base = JSON.parse(localStorage.getItem("qb.today") || "null"); } catch (e) { base = null; }
+  const key = dayKey();
+  if (!base || base.d !== key || dl < base.dl || ul < base.ul) {
+    base = { d: key, dl, ul };
+    try { localStorage.setItem("qb.today", JSON.stringify(base)); } catch (e) { /* ignore */ }
+  }
+  return { dl: Math.max(0, dl - base.dl), ul: Math.max(0, ul - base.ul) };
+}
+
+async function refresh(env, force) {
+  if (env) E = env;
+  const target = env || E;
+  if (!target || busy) return;
+  busy = true;
+  try {
+    const cfg = cfgOf(target);
+    const bad = configError(cfg);
+    if (bad) {
+      err = bad;
+      stats = null;
+      torMap.clear();
+      return;
+    }
+    const full = force || !rid || Date.now() - fullAt > 300000;
+    const [ms, ta] = await Promise.all([
+      call(target, "/api/v2/sync/maindata?rid=" + (full ? 0 : rid)),
+      call(target, "/api/v2/transfer/speedLimitsMode"),
+    ]);
+    const bodyText = await ms.text();
+    const altText = await ta.text();
+    if (!ms.ok) throw new Error("读取状态失败：HTTP " + ms.status);
+    const j = JSON.parse(bodyText);
+    if (j.full_update || full) {
+      torMap.clear();
+      stats = Object.assign({}, j.server_state || {});
+      fullAt = Date.now();
+    } else {
+      stats = Object.assign(stats || {}, j.server_state || {});
+    }
+    const patch = j.torrents || {};
+    for (const hash of Object.keys(patch)) {
+      const p = patch[hash];
+      if (p === null || p === undefined) { torMap.delete(hash); continue; }
+      const prev = torMap.get(hash) || { hash };
+      torMap.set(hash, Object.assign(prev, p, { hash }));
+    }
+    const removed = j.torrents_removed;
+    if (removed && removed.length) for (const hash of removed) torMap.delete(hash);
+    rid = Number(j.rid) || 0;
+    alt = altText.trim() === "1";
+    err = "";
+    lastAt = Date.now();
+  } catch (e) {
+    err = friendly(e);
+  } finally {
+    busy = false;
+    const list = Array.from(torMap.values());
+    const downloading = list.some(t => (Number(t.dlspeed) || 0) > 0);
+    const uploading = list.some(t => (Number(t.upspeed) || 0) > 0);
+    try { $metrix.schedule(downloading ? 3000 : uploading ? 10000 : 20000); } catch (e2) { /* ignore */ }
+    try { $metrix.invalidate(); } catch (e3) { /* ignore */ }
+  }
+}
+
+function friendly(e) {
+  const raw = String((e && e.message) || e || "");
+  if (/Failed to fetch|network|connect|dial|timeout|refused/i.test(raw)) {
+    return "无法连接 WebUI，请确认地址与端口，并已启用 Web 用户界面";
+  }
+  return raw || "未知错误";
+}
+
+function torrents() {
+  return Array.from(torMap.values());
+}
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+
+const TONE = {
+  accent: "text-accent",
+  success: "text-success",
+  warning: "text-warning",
+  danger: "text-danger",
+  muted: "text-textMuted",
+};
+
+function iconBtn(name, onClick, opts) {
+  const o = opts || {};
+  return h("Box", {
+    onClick: o.disabled ? undefined : onClick,
+    tw: "size-[24px] rounded-md flex-row items-center justify-center " +
+      (o.disabled ? "opacity-40" : "hover:bg-surfaceHover cursor-pointer"),
+  }, h("Icon", { svg: ICON[name], tw: "text-[14px] size-[14px] " + (o.tone || TONE.muted) }));
+}
+
+function pill(label, tone) {
+  const bg = tone === "accent" ? "bg-accentSubtle" : "bg-surfaceHover";
+  return h("Box", { tw: "px-1.5 py-[1px] rounded " + bg },
+    TX(label, { fontSize: 10, tw: TONE[tone] || TONE.muted }));
+}
+
+function stat(label, value, name, tone) {
+  return h("Column", { tw: "flex-1 gap-1" },
+    TX(label, { fontSize: 10, tw: "text-textMuted" }),
+    h("Row", { gap: 5, alignItems: "center" },
+      h("Icon", { svg: ICON[name], tw: "text-[14px] size-[14px] " + tone }),
+      TX(value, { fontSize: 20, tw: "font-semibold tabular-nums " + tone })));
+}
+
+function header(env) {
+  const statusMap = { connected: ["已连接", "success"], firewalled: ["受限", "warning"], disconnected: ["未连接", "danger"] };
+  let status = null;
+  if (stats && statusMap[String(stats.connection_status)]) {
+    const s = statusMap[String(stats.connection_status)];
+    status = pill(s[0], s[1]);
+  } else if (err) {
+    status = pill("离线", "danger");
+  }
+  return h("Row", { tw: "px-[14px] pt-[11px] pb-[7px] gap-2 items-center" },
+    TX("qBittorrent", { fontSize: 13, tw: "font-semibold" }),
+    status,
+    h("Spacer"),
+    iconBtn("refresh", () => { void refresh(env, true); }, { disabled: busy }),
+    iconBtn("external", () => { $metrix.openURL(cfgOf(env).base || "http://127.0.0.1:8080"); }));
+}
+
+function speeds() {
+  return h("Row", { tw: "px-[14px] pb-[10px] gap-3 items-end" },
+    stat("下载", speed(stats ? stats.dl_info_speed : 0), "down", TONE.accent),
+    stat("上传", speed(stats ? stats.up_info_speed : 0), "up", TONE.success));
+}
+
+function dropBanner() {
+  if (!dropMsg || Date.now() - dropAt > 8000) return null;
+  return h("Row", { tw: "px-[14px] pb-2 gap-1.5 items-center" },
+    h("Icon", { svg: ICON[dropBad ? "alert" : "check"], tw: "text-[12px] size-[12px] " + (dropBad ? TONE.danger : TONE.success) }),
+    TX(dropMsg, { fontSize: 10, tw: dropBad ? TONE.danger : TONE.success }));
+}
+
+function centred(children) {
+  return h("Column", { tw: "items-center justify-center px-5 py-6 gap-2" }, children);
+}
+
+function rowItem(env, t) {
+  const st = stateOf(t.state);
+  const progress = Math.max(0, Math.min(1, Number(t.progress) || 0));
+  const pct = progress * 100;
+  const paused = PAUSED.test(String(t.state || ""));
+  const size = Number(t.size) || 0;
+  const dl = Number(t.dlspeed) || 0;
+  const up = Number(t.upspeed) || 0;
+  const left = eta(dl > 0 ? (size * (1 - progress)) / dl : 0);
+  const sub = [];
+  if (!paused && dl > 0) sub.push("↓ " + speed(dl));
+  if (!paused && up > 0) sub.push("↑ " + speed(up));
+  if (!paused && left) sub.push("剩 " + left);
+  if (!sub.length) sub.push("共 " + bytes(size));
+  return h("Box", { key: String(t.hash || t.name), tw: "px-[14px] py-[7px] hover:bg-surfaceHover" },
+    h("Row", { gap: 8, alignItems: "center" },
+      h("Column", { tw: "flex-1 min-w-0 gap-[5px]" },
+        h("Row", { gap: 6, alignItems: "center" },
+          TX(t.name || "未命名", { fontSize: 12, tw: "truncate min-w-0 flex-1" }),
+          pill(st.label, st.tone)),
+        h("Box", { tw: "h-[5px] w-full rounded-full bg-surfaceHover overflow-hidden" },
+          h("Box", { tw: "h-[5px] rounded-full w-[" + pct.toFixed(1) + "%] " + (progress >= 1 ? "bg-success" : "bg-accent") })),
+        h("Row", { gap: 6, alignItems: "center" },
+          TX(pct.toFixed(pct >= 99.95 ? 0 : 1) + "%", { fontSize: 10, tw: "text-textMuted tabular-nums" }),
+          TX(sub.join("  ·  "), { fontSize: 10, tw: "text-textMuted tabular-nums" }))),
+      iconBtn(paused ? "play" : "pause", () => {
+        void (async () => {
+          try { await torrentAction(env, paused ? "resume" : "pause", String(t.hash)); }
+          catch (e) { err = friendly(e); }
+          await refresh(env, true);
+        })();
+      }, { tone: paused ? TONE.accent : TONE.muted })));
+}
+
+function listSection(env) {
+  const all = torrents();
+  const limit = Math.max(1, Math.min(40, Number(env.inputs.rows) || 8));
+  const sorted = all.slice().sort((a, b) => {
+    const ra = rankOf(a);
+    const rb = rankOf(b);
+    if (ra !== rb) return ra - rb;
+    return (Number(b.added_on) || 0) - (Number(a.added_on) || 0);
+  });
+  const shown = sorted.slice(0, limit);
+  const more = sorted.length - shown.length;
+  const transferring = all.filter(t => (Number(t.dlspeed) || 0) > 0 || (Number(t.upspeed) || 0) > 0).length;
+  return h("Column", { tw: "min-h-0" },
+    h("Row", { tw: "px-[14px] pb-1 gap-1.5 items-center" },
+      TX("任务", { fontSize: 11, tw: "font-semibold text-textMuted" }),
+      TX(String(all.length), { fontSize: 11, tw: "text-textMuted tabular-nums" }),
+      all.length ? TX(transferring + " 个传输中", { fontSize: 11, tw: "text-textMuted tabular-nums" }) : null,
+      h("Spacer")),
+    h("Scroll", { maxHeight: Math.min(limit * ROW_H, 500), tw: "min-h-0" },
+      shown.map(t => rowItem(env, t))),
+    more > 0
+      ? h("Box", { tw: "px-[14px] py-1.5" }, TX("另有 " + more + " 个任务未显示", { fontSize: 10, tw: "text-textMuted" }))
+      : null);
+}
+
+function footer(env) {
+  const today = todayTraffic();
+  const free = Number(stats.free_space_on_disk) || 0;
+  const totalDl = Number(stats.alltime_dl) || 0;
+  const totalUl = Number(stats.alltime_ul) || 0;
+  return h("Column", { tw: "gap-0" },
+    h("Divider", {}),
+    h("Row", { tw: "px-[14px] pt-[7px] gap-2 items-center" },
+      TX("今日 ↓ " + bytes(today.dl) + "  ·  ↑ " + bytes(today.ul), { fontSize: 10, tw: "text-textMuted tabular-nums" }),
+      h("Spacer"),
+      h("Icon", { svg: ICON.disk, tw: "text-[11px] size-[11px] text-textMuted" }),
+      TX("剩余 " + bytes(free), { fontSize: 10, tw: "text-textMuted tabular-nums" })),
+    h("Row", { tw: "px-[14px] pt-[5px] pb-[8px] gap-2 items-center" },
+      TX("累计 ↓ " + bytes(totalDl) + "  ·  ↑ " + bytes(totalUl), { fontSize: 10, tw: "text-textMuted tabular-nums" }),
+      h("Spacer"),
+      TX("备用限速", { fontSize: 10, tw: "text-textMuted" }),
+      h("Switch", {
+        value: alt,
+        onChange: () => { void (async () => { try { await toggleAlt(env); } catch (e) { err = friendly(e); } await refresh(env, true); })(); },
+      })));
+}
+
+function body(env) {
+  if (!stats) {
+    if (err) {
+      return centred([
+        h("Icon", { svg: ICON.alert, tw: "text-[22px] size-[22px] text-warning" }),
+        TX(err, { fontSize: 11, tw: "text-textMuted text-center", maxLines: 4 }),
+        h("Button", { text: "重试", onClick: () => { void refresh(env, true); } }),
+      ]);
+    }
+    return centred([
+      h("Row", { gap: 8, alignItems: "center" },
+        h("Spinner", { size: 14 }),
+        TX("正在连接…", { fontSize: 11, tw: "text-textMuted" })),
+    ]);
+  }
+  if (!torMap.size) {
+    return centred([
+      h("Icon", { svg: ICON.plug, tw: "text-[22px] size-[22px] text-textMuted" }),
+      TX("队列是空的", { fontSize: 12, tw: "text-textMuted" }),
+      TX("把 .torrent 文件拖到菜单栏图标即可添加", { fontSize: 10, tw: "text-textMuted text-center" }),
+    ]);
+  }
+  return listSection(env);
+}
+
+function panel(env) {
+  return h("Column", {
+    preferredWidth: W,
+    safeArea: true,
+    dropFiles: true,
+    onDrop: onDrop(env),
+    tw: "w-full text-[13px] text-text min-w-0",
+    shortcuts: { "CmdOrCtrl+R": () => { void refresh(env, true); } },
+  },
+    header(env),
+    dropBanner(),
+    stats ? speeds() : null,
+    body(env),
+    stats ? footer(env) : null);
+}
+
+function tray(env) {
+  const list = torrents();
+  const mode = String(env.inputs.tray || "auto");
+  let title = "";
+  if (stats) {
+    if (mode === "count") {
+      title = String(list.filter(t => (Number(t.dlspeed) || 0) > 0 || (Number(t.upspeed) || 0) > 0).length);
+    } else {
+      const dl = Number(stats.dl_info_speed) || 0;
+      const up = Number(stats.up_info_speed) || 0;
+      const downloading = mode === "auto" ? dl > 0 : mode === "dl";
+      const value = mode === "up" ? up : downloading ? dl : up;
+      const arrow = downloading ? "↓" : "↑";
+      title = short(value) ? arrow + short(value) + "/s" : "空闲";
+    }
+  } else {
+    title = err ? "—" : "…";
+  }
+  const free = Number(stats && stats.free_space_on_disk) || 0;
+  const tooltip = stats
+    ? "qBittorrent · ↓ " + speed(stats.dl_info_speed) + " · ↑ " + speed(stats.up_info_speed) +
+      " · " + list.length + " 个任务 · 剩余 " + bytes(free)
+    : "qBittorrent" + (err ? " · " + err : "");
+  const anyActive = list.some(t => !PAUSED.test(String(t.state || "")));
+  return {
+    icon: "data:image/svg+xml," + encodeURIComponent(TRAY_ICON),
+    iconTemplate: true,
+    title,
+    tooltip,
+    error: err || "",
+    dropFiles: true,
+    onDrop: onDrop(env),
+    menu: [
+      { label: "刷新", onClick: () => { void refresh(env, true); }, disabled: busy },
+      { separator: true },
+      { label: anyActive ? "全部暂停" : "全部继续", onClick: () => { void (async () => { try { await torrentAction(env, anyActive ? "pause" : "resume", "all"); } catch (e) { err = friendly(e); } await refresh(env, true); })(); } },
+      { label: "备用限速", checked: alt, onClick: () => { void (async () => { try { await toggleAlt(env); } catch (e) { err = friendly(e); } await refresh(env, true); })(); } },
+      { separator: true },
+      { label: "打开 WebUI", onClick: () => { $metrix.openURL(cfgOf(env).base || "http://127.0.0.1:8080"); } },
+    ],
+  };
+}
+
+export default {
+  async scheduled(env) {
+    await refresh(env);
+  },
+
+  render(env) {
+    E = env;
+    return { tray: tray(env), panel: panel(env) };
+  },
+
+  event(name, payload) {
+    if (name === "lifecycle" && payload && payload.type === "expand" && E && Date.now() - lastAt > 6000) {
+      void refresh(E);
+    }
+  },
+};
+  ]]></script>
+</bar>
