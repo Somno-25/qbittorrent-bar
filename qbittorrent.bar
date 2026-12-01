@@ -1,6 +1,6 @@
 <bar protocol-version="0" min-app-version="0.2.0"
      category="utilities"
-     version="0.3.0"
+     version="0.4.0"
      icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22currentColor%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203v12%22%2F%3E%3Cpath%20d%3D%22m7%2011%205%205%205-5%22%2F%3E%3Cpath%20d%3D%22M5%2021h14%22%2F%3E%3C%2Fsvg%3E"
      description="监控 qBittorrent 的下载与上传，管理任务队列，拖拽种子即可添加。"
      license="MIT"
@@ -12,6 +12,12 @@
   <permissions>
     <network origin="{{ inputs.webui }}" from-url="true" allow-http="true" />
   </permissions>
+
+  <share-actions>
+    <action id="add-torrent" title="Add to qBittorrent" types="file url" extensions="torrent" max="20">
+      <locale lang="zh-Hans" title="添加到 qBittorrent" />
+    </action>
+  </share-actions>
 
   <inputs>
     <input name="webui" type="string" label="WebUI 地址" required="true"
@@ -34,6 +40,11 @@
     </input>
     <input name="rows" type="integer" label="列表显示条数" default="8"
            help="面板中最多列出多少个任务（1–40），面板高度会随条数自动调整。" />
+    <input name="notify" type="select" label="完成通知" default="on"
+           help="任务从下载中变为完成/做种时，发送一条系统通知。">
+      <option value="on" label="开启" />
+      <option value="off" label="关闭" />
+    </input>
   </inputs>
 
   <docs><![CDATA[1. 在 qBittorrent 中打开 设置 → Web UI，启用「Web 用户界面」。
@@ -147,6 +158,7 @@ let E = null;
 let dropMsg = "";
 let dropBad = false;
 let dropAt = 0;
+const notifiedDone = new Set();   // 已发过完成通知的 hash（会话内）
 
 function cfgOf(env) {
   const base = String((env && env.inputs && env.inputs.webui) || "").trim().replace(/\/+$/, "");
@@ -232,8 +244,7 @@ async function toggleAlt(env) {
 async function readAll(path) {
   let size = 0;
   try {
-    const st = await $metrix.files.stat(path);
-    size = Math.min(Number(st.size) || 0, 8 * 1024 * 1024);
+    const st = await $metrix.files.stat(path);    size = Math.min(Number(st.size) || 0, 8 * 1024 * 1024);
   } catch (e) {
     size = 1024 * 1024;
   }
@@ -280,6 +291,78 @@ async function addTorrents(env, paths) {
   dropMsg = ok > 0
     ? "已添加 " + ok + " 个种子" + (failed.length ? "，" + failed.length + " 个失败" : "")
     : "添加失败：" + (failed[0] || "未知错误");
+  dropAt = Date.now();
+  try { $metrix.invalidate(); } catch (e) { /* ignore */ }
+  await refresh(env, true);
+}
+
+// ---------------------------------------------------------------------------
+// 分享菜单（0.4.1+）：从系统分享面板接收 .torrent 文件与磁力/种子链接
+// ---------------------------------------------------------------------------
+
+async function readShareItem(item) {
+  const chunks = [];
+  let offset = 0;
+  while (true) {
+    const part = await item.read({ offset, length: 1048576 });
+    if (!part || !part.length) break;
+    chunks.push(part);
+    offset += part.length;
+    if (offset > 256 * 1024 * 1024) throw new Error("文件过大（>256MB）");
+  }
+  return chunks;
+}
+
+async function addShared(env, payload) {
+  const items = Array.isArray(payload && payload.items) ? payload.items : [];
+  if (!items.length) return;
+  const save = String((env && env.inputs && env.inputs.savePath) || "").trim();
+  const urls = [];
+  const files = [];
+  for (const it of items) {
+    if (it && typeof it.url === "string" && it.url) urls.push(it.url);
+    else if (it && typeof it.read === "function") files.push(it);
+  }
+  let ok = 0;
+  const failed = [];
+  if (urls.length) {
+    try {
+      let body = "urls=" + encodeURIComponent(urls.join("\n"));
+      if (save) body += "&savepath=" + encodeURIComponent(save);
+      const res = await call(env, "/api/v2/torrents/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      });
+      const t = (await res.text()).trim();
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (/^Fails/i.test(t)) throw new Error("qBittorrent 拒绝（链接无效？）");
+      ok += urls.length;
+    } catch (e) {
+      failed.push("链接 ×" + urls.length + "：" + String((e && e.message) || e));
+    }
+  }
+  for (const f of files.slice(0, 20)) {
+    try {
+      const chunks = await readShareItem(f);
+      if (!chunks.length) throw new Error("文件为空");
+      const fd = new FormData();
+      fd.append("torrents", new Blob(chunks, { type: "application/x-bittorrent" }), "shared.torrent");
+      if (save) fd.append("savepath", save);
+      const res = await call(env, "/api/v2/torrents/add", { method: "POST", body: fd });
+      const t = (await res.text()).trim();
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (/^Fails/i.test(t)) throw new Error("qBittorrent 拒绝（保存目录不存在或无权限？）");
+      ok += 1;
+    } catch (e) {
+      failed.push("文件：" + String((e && e.message) || e));
+    }
+  }
+  if (!ok && !failed.length) return;
+  dropBad = ok === 0;
+  dropMsg = ok > 0
+    ? "分享添加 " + ok + " 个任务" + (failed.length ? "，" + failed.length + " 个失败" : "")
+    : "分享添加失败：" + (failed[0] || "未知错误");
   dropAt = Date.now();
   try { $metrix.invalidate(); } catch (e) { /* ignore */ }
   await refresh(env, true);
@@ -341,11 +424,21 @@ async function refresh(env, force) {
       stats = Object.assign(stats || {}, j.server_state || {});
     }
     const patch = j.torrents || {};
+    const notifyOn = String((env && env.inputs && env.inputs.notify) || "on") === "on";
     for (const hash of Object.keys(patch)) {
       const p = patch[hash];
       if (p === null || p === undefined) { torMap.delete(hash); continue; }
       const prev = torMap.get(hash) || { hash };
+      const wasDownloading = /^(downloading|forcedDL|metaDL)/.test(String(prev.state || "")) && Number(prev.progress) < 1;
       torMap.set(hash, Object.assign(prev, p, { hash }));
+      if (notifyOn && wasDownloading && !notifiedDone.has(hash)) {
+        const nowState = String(p.state !== undefined ? p.state : prev.state || "");
+        const nowProg = p.progress !== undefined ? Number(p.progress) : Number(prev.progress);
+        if (nowProg >= 1 || /UP$/i.test(nowState) || /^stoppedUP/i.test(nowState)) {
+          notifiedDone.add(hash);
+          try { $metrix.notify("qBittorrent · 下载完成", String(p.name || prev.name || hash)); } catch (e) { /* ignore */ }
+        }
+      }
     }
     const removed = j.torrents_removed;
     if (removed && removed.length) for (const hash of removed) torMap.delete(hash);
@@ -601,7 +694,7 @@ function tray(env) {
     dropFiles: true,
     onDrop: onDrop(env),
     menu: [
-      { label: "刷新", onClick: () => { void refresh(env, true); }, disabled: busy },
+      { label: "刷新", shortcut: "CommandOrControl+R", onClick: () => { void refresh(env, true); }, disabled: busy },
       { separator: true },
       { label: anyActive ? "全部暂停" : "全部继续", onClick: () => { void (async () => { try { await torrentAction(env, anyActive ? "pause" : "resume", "all"); } catch (e) { err = friendly(e); } await refresh(env, true); })(); } },
       { label: "备用限速", checked: alt, onClick: () => { void (async () => { try { await toggleAlt(env); } catch (e) { err = friendly(e); } await refresh(env, true); })(); } },
@@ -622,6 +715,16 @@ export default {
   },
 
   event(name, payload) {
+    if (name === "share-action") {
+      if (!E) return;
+      const task = addShared(E, payload);
+      if (payload && typeof payload.waitUntil === "function") {
+        try { payload.waitUntil(task); } catch (e) { void task; }
+      } else {
+        void task;
+      }
+      return;
+    }
     if (name === "lifecycle" && payload && payload.type === "expand" && E && Date.now() - lastAt > 6000) {
       void refresh(E);
     }

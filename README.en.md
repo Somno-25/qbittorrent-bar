@@ -56,7 +56,10 @@ The panel in light and dark themes (sample data):
 - Drag and drop `.torrent` files onto the menu bar icon, optionally into a configured save path;
   up to 20 files at once, each validated, with a combined result ("added 3 torrents, 1 failed") and
   a reason for any failure
-- Context menu: refresh, pause all / resume all, alternative speed limits, open the WebUI
+- OS share menu: pick "Add to qBittorrent" in a browser or any app to send magnet links, torrent
+  URLs, or `.torrent` files straight to the queue (macOS / Windows 11, requires Metrix.Bar 0.4.1+)
+- A system notification fires when a torrent finishes downloading (can be turned off)
+- Context menu: refresh (⌘R), pause all / resume all, alternative speed limits, open the WebUI
 - Hovering the icon shows a full summary (↓/↑ rates, torrent count, free disk)
 
 ## Install
@@ -87,6 +90,7 @@ Manually installed copies do not check for updates; re-download to upgrade.
 | Drop save path | text | empty | Absolute path used when adding torrents by drag and drop. Empty uses qBittorrent's default directory |
 | Menu bar metric | select | auto | auto / download / upload / active count |
 | List rows | integer | 8 | Maximum torrents shown in the panel (1–40) |
+| Completion alerts | select | on | Send a system notification when a torrent finishes downloading |
 
 Setup:
 
